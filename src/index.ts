@@ -18,7 +18,35 @@ declare module 'koishi' {
   }
 }
 
-const WEIBO_URL_REGEX = /https?:\/\/((m\.)?weibo\.(cn|com))\/(\d+)\/(\w+)/g
+const WEIBO_URL_REGEX = /https?:\/\/(?:m\.)?weibo\.(?:cn|com)\/\d+\/\w+/
+
+function getWeiboMiniappUrl(data: unknown): string | undefined {
+  // OneBot 的 JSON 卡片可能转义了斜杠，先解码再读取分享链接。
+  try {
+    const card = typeof data === 'string' ? JSON.parse(data) : data
+    const detail = card?.meta?.detail_1
+    if (card?.app !== 'com.tencent.miniapp_01' || String(detail?.appid) !== '1109224783') return
+    if (typeof detail.qqdocurl !== 'string') return
+
+    // 去掉分享参数，并要求整个地址匹配，避免误取其他站点参数中嵌套的链接。
+    const post = detail.qqdocurl.split(/[?#]/, 1)[0].replace(/\/$/, '')
+    if (post.match(WEIBO_URL_REGEX)?.[0] === post) return post
+  } catch {
+    // 忽略格式错误的卡片，继续检查其他消息段。
+  }
+}
+
+function findWeiboUrl(elements: h[], content: string): string | undefined {
+  const isJson = (element: h) => element.type === 'json' || element.type === 'onebot:json'
+  if (!elements?.some(isJson)) return content?.match(WEIBO_URL_REGEX)?.[0]
+
+  for (const element of elements) {
+    const url = isJson(element)
+      ? getWeiboMiniappUrl(element.attrs.data)
+      : element.toString().match(WEIBO_URL_REGEX)?.[0]
+    if (url) return url
+  }
+}
 
 function isInvalidRawUrl(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) return true
@@ -482,14 +510,13 @@ export function apply(ctx: Context, config: Config) {
   }
 
   ctx.middleware(async (session, next) => {
-    WEIBO_URL_REGEX.lastIndex = 0;
-    const match = WEIBO_URL_REGEX.exec(session.content);
-    if (!match) return next();
+    const postUrl = findWeiboUrl(session.elements, session.content);
+    if (!postUrl) return next();
 
     const statusMessage = await session.send(h('quote', { id: session.messageId }) + '正在解析微博链接, 请稍候...');
     
     try {
-      const postResult = await processWeiboPost(ctx, config, match[0], {
+      const postResult = await processWeiboPost(ctx, config, postUrl, {
         showLink: false, // 手动解析默认不显示链接
         showScreenshot: config.showScreenshot,
         sendText: config.sendText,
